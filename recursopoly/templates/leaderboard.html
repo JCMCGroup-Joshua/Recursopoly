@@ -6,7 +6,7 @@
     <title>Recursopoly &middot; Leaderboard</title>
     <link rel="stylesheet" href="{{ url_for('static', filename='css/recursopoly.css') }}">
 </head>
-<body data-page="leaderboard">
+<body data-base="{{ request.script_root }}" data-page="leaderboard">
     <header class="site-header">
         <h1 class="logo"><a href="{{ url_for('index') }}">Recursopoly</a></h1>
         <p class="tagline">Leaderboard &middot; all-time stats from {{ game_count }} game{{ '' if game_count == 1 else 's' }}</p>

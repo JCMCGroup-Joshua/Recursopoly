@@ -16,7 +16,9 @@ grouped into sections:
       "pooled_squares": {"receives": ["taxes", "fines"], "payout_trigger": ...},
       "travel":      {"ticket_prices": [50, 150, 300], "choose_destination": true},
       "auctions":    {"enabled": true, "min_bid": 10, "seconds": 20},
-      "passcode": "..."                         # optional: needed to host a game
+      "passcode": "...",                        # optional: needed to host a game
+      "host_approval": true,                    # optional: see below
+      "like": "amst"                            # written by "save as": see below
     }
 
 rulesets/classic.json is the base: any section or value another rule set
@@ -25,6 +27,12 @@ file (and optionally a board and card decks); no code changes.
 
 "passcode" is never taken from classic: each file locks only itself. A
 game can't change its passcode; only the admin settings page rewrites it.
+
+"host_approval" and "like" only matter when Recursopoly runs inside another
+website (hosted.py), and are never taken from classic either. With
+"host_approval", having the code isn't enough: the host lets each player in.
+"like" is the id of the rule set a saved copy came from. A hosting password
+that doesn't open the original doesn't open its copies.
 
 Paths inside a rule set are relative to the project folder. This module
 reads files; game_engine stays free of file access.
@@ -41,7 +49,7 @@ from game_engine import parse_board_data, parse_cards_text
 
 BASE_RULESET = "classic"
 SECTIONS = ("players", "economy", "building", "house_rules", "pooled_squares", "travel", "auctions")
-TOP_LEVEL_KEYS = {"name", "description", "board", "boards", "cards", "passcode", *SECTIONS}
+TOP_LEVEL_KEYS = {"name", "description", "board", "boards", "cards", "passcode", "host_approval", "like", *SECTIONS}
 MAX_PASSCODE_LENGTH = 100
 # Keys in these sections get a prefix when flattened, so the engine reads
 # e.g. pooled_squares.receives as "pool_receives".
@@ -122,6 +130,14 @@ class RuleSet:
     board_paths: list = field(default_factory=list)  # as written in the file
     card_paths: dict = field(default_factory=dict)
     passcode: str = ""      # needed to host a game with this rule set; "" = open
+
+    host_approval: bool = False  # the host lets each player in (hosted.py)
+    like: str = ""          # the rule set this one was copied from
+
+    @property
+    def family(self):
+        """The id of the original rule set, for a copy; otherwise its own."""
+        return self.like or self.id
 
     @property
     def locked(self):
@@ -302,13 +318,17 @@ def check_passcode_text(passcode):
 
 
 def ruleset_file_data(name, description, board_paths, card_paths, values, base_values=None,
-                      passcode=""):
+                      passcode="", host_approval=False, like=""):
     """The JSON to write for a rule set. With ``base_values`` (classic's),
     only values that differ are written, so the file keeps falling back to
     classic for everything else."""
     data = {"name": name, "description": description}
     if passcode:
         data["passcode"] = passcode
+    if host_approval:
+        data["host_approval"] = True
+    if like:
+        data["like"] = like
     if len(board_paths) == 1:
         data["board"] = board_paths[0]
     else:
@@ -357,6 +377,11 @@ def load_ruleset(path, root, base=None):
     passcode = data.get("passcode", "")
     if not isinstance(passcode, str) or len(passcode.strip()) > MAX_PASSCODE_LENGTH:
         raise ValueError(f"{path}: 'passcode' must be text of up to {MAX_PASSCODE_LENGTH} characters")
+    if not isinstance(data.get("host_approval", False), bool):
+        raise ValueError(f"{path}: 'host_approval' must be true or false")
+    like = data.get("like", "")
+    if not isinstance(like, str) or (like and not RULESET_ID.match(like)):
+        raise ValueError(f"{path}: 'like' must be a rule set id")
     flat = _flatten(merged)
     boards = [_read_json(os.path.join(root, rel)) for rel in merged["boards"]]
     _validate(flat, boards, REQUIRED_VALUES, path)
@@ -372,6 +397,8 @@ def load_ruleset(path, root, base=None):
         board_paths=list(merged["boards"]),
         card_paths=dict(merged["cards"] or {}),
         passcode=passcode.strip(),
+        host_approval=data.get("host_approval", False),
+        like=like,
     )
 
 

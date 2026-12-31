@@ -1,6 +1,7 @@
 {
   "name": "AMST",
   "description": "Adult-themed rule set with custom properties and pooled stakeholder squares",
+  "host_approval": true,
   "board": "boards/amst_board.json",
   "cards": {
     "chance": "cards/amst_last_call.txt",

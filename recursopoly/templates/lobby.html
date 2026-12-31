@@ -6,7 +6,7 @@
     <title>Recursopoly &middot; Lobby {{ join_code }}</title>
     <link rel="stylesheet" href="{{ url_for('static', filename='css/recursopoly.css') }}">
 </head>
-<body data-page="lobby" data-join-code="{{ join_code }}">
+<body data-base="{{ request.script_root }}" data-page="lobby" data-join-code="{{ join_code }}">
     <header class="site-header">
         <h1 class="logo"><a href="{{ url_for('index') }}">Recursopoly</a></h1>
         <p class="tagline">Waiting room</p>
@@ -15,8 +15,13 @@
     <main class="lobby">
         <div id="error" class="banner banner-error" hidden></div>
 
+        <section id="waiting-list" class="card waiting-list" aria-live="polite" hidden>
+            <h2>Asking to join</h2>
+            <ul id="waiting-people"></ul>
+        </section>
+
         <section class="card join-code-card">
-            <p>Share this join code:</p>
+            <p>{% if join_at %}Players go to <strong>{{ join_at }}</strong> and enter this code:{% else %}Share this join code:{% endif %}</p>
             <div class="join-code" id="join-code">{{ join_code }}</div>
             <button type="button" class="btn btn-small" id="copy-code">Copy code</button>
         </section>
@@ -47,8 +52,9 @@
                 </div>
             </form>
 
+            {% if can_save %}
             <details class="save-ruleset">
-                <summary>Save these rules as a rule set (admin)</summary>
+                <summary>Save these rules as a rule set{% if not hosted %} (admin){% endif %}</summary>
                 {% if not saving_enabled %}
                 <p class="muted small">Saving is turned off. Set <code>admin_password</code> in config.txt to enable it.</p>
                 {% else %}
@@ -58,11 +64,12 @@
                     <label>Rule set id <input id="save-id" required pattern="[a-z0-9_\-]{1,40}" placeholder="e.g. house_rules"></label>
                     <label>Name <input id="save-name" required maxlength="60" placeholder="e.g. House Rules"></label>
                     <label class="wide">Description <input id="save-description" maxlength="300"></label>
-                    <label>Admin password <input id="save-password" type="password" required autocomplete="current-password"></label>
+                    {% if not hosted %}<label>Admin password <input id="save-password" type="password" required autocomplete="current-password"></label>{% endif %}
                     <button type="submit" class="btn">Save rule set</button>
                 </form>
                 {% endif %}
             </details>
+            {% endif %}
         </section>
 
         <section class="card">
@@ -90,7 +97,7 @@
     <footer class="site-footer">Recursopoly</footer>
 
     <script id="rule-fields" type="application/json">{{ rule_fields | tojson }}</script>
-    <script src="https://cdn.socket.io/4.7.5/socket.io.min.js" crossorigin="anonymous"></script>
+    <script src="{{ url_for('static', filename='js/socket.io.min.js') }}"></script>
     <script src="{{ url_for('static', filename='js/recursopoly.js') }}"></script>
 </body>
 </html>

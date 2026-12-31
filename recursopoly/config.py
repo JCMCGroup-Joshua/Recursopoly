@@ -99,7 +99,8 @@ def parse_config_text(text):
 class Config:
     """Typed, read-only view of the Recursopoly settings."""
 
-    def __init__(self, values=None):
+    def __init__(self, values=None, path=DEFAULT_CONFIG_PATH):
+        self.file = path  # where settings changed on the web are saved
         self._values = dict(DEFAULTS)
         for key, raw in (values or {}).items():
             if key in DEFAULTS:
@@ -164,9 +165,9 @@ class Config:
         return dict(self._values)
 
     def path(self, key):
-        """Resolve a path-valued setting relative to the project folder."""
+        """Resolve a path-valued setting relative to config.txt's folder."""
         value = self._values[key]
-        return value if os.path.isabs(value) else os.path.join(BASE_DIR, value)
+        return value if os.path.isabs(value) else os.path.join(os.path.dirname(self.file), value)
 
 
 def _format(value):
@@ -207,4 +208,7 @@ def load_config(path=DEFAULT_CONFIG_PATH):
     except FileNotFoundError:
         log.warning("Recursopoly config file %s not found, using defaults", path)
         values = {}
-    return Config(values)
+    # Better than the file for a secret: config.txt is shared with the code.
+    if os.environ.get("RECURSOPOLY_ADMIN_PASSWORD"):
+        values["admin_password"] = os.environ["RECURSOPOLY_ADMIN_PASSWORD"]
+    return Config(values, path)

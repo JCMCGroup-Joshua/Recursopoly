@@ -6,7 +6,7 @@
     <title>Recursopoly &middot; Settings</title>
     <link rel="stylesheet" href="{{ url_for('static', filename='css/recursopoly.css') }}">
 </head>
-<body data-page="settings">
+<body data-hosted="{{ '1' if hosted else '' }}" data-base="{{ request.script_root }}" data-page="settings">
     <header class="site-header">
         <h1 class="logo"><a href="{{ url_for('index') }}">Recursopoly</a></h1>
         <p class="tagline">Settings</p>
@@ -18,7 +18,7 @@
 
         <!-- Locked until the server accepts the admin password: the page holds
              no settings, they arrive from /settings/unlock. -->
-        <section class="card unlock-card" id="unlock-card">
+        <section class="card unlock-card" id="unlock-card"{% if hosted %} hidden{% endif %}>
             <h2>&#128274; Settings are locked</h2>
             {% if saving_enabled %}
             <p class="muted">Enter the admin password to view and change rule sets and server settings.</p>
@@ -35,7 +35,7 @@
         </section>
 
         <div id="settings-unlocked" class="settings-unlocked" hidden>
-            <div class="unlocked-bar">
+            <div class="unlocked-bar"{% if hosted %} hidden{% endif %}>
                 <span>&#128275; Unlocked</span>
                 <button type="button" class="btn btn-small" id="lock-btn">Lock</button>
             </div>
@@ -62,6 +62,14 @@
                             <input id="rs-remove-passcode" type="checkbox">
                             <span class="rule-label">Remove the passcode</span></label>
                     </fieldset>
+                    {% if hosted %}
+                    <fieldset class="rule-section">
+                        <legend>Joining</legend>
+                        <label class="rule-field rule-check">
+                            <input id="rs-host-approval" type="checkbox">
+                            <span class="rule-label">The host lets each player in</span></label>
+                    </fieldset>
+                    {% endif %}
                     <div id="ruleset-fields" class="rule-form"></div>
                     <div class="panel-actions">
                         <button type="submit" class="btn btn-primary">Save changes</button>
@@ -74,16 +82,16 @@
                 </form>
             </section>
 
-            <section class="card">
+            <section class="card" id="server-card">
                 <h2>Server settings</h2>
                 <p class="muted small">Saved to config.txt. Settings marked &#10227; need a server restart.</p>
                 <form id="server-form" autocomplete="off">
                     <div id="server-fields" class="rule-form"></div>
-                    <fieldset class="rule-section">
+                    {% if not hosted %}<fieldset class="rule-section">
                         <legend>Admin password</legend>
                         <label class="rule-field"><span class="rule-label">New admin password (leave blank to keep)</span>
                             <input id="new-password" type="password" autocomplete="new-password"></label>
-                    </fieldset>
+                    </fieldset>{% endif %}
                     <div class="panel-actions">
                         <button type="submit" class="btn btn-primary">Save server settings</button>
                     </div>
@@ -94,7 +102,7 @@
 
     <footer class="site-footer">Recursopoly</footer>
 
-    <script src="https://cdn.socket.io/4.7.5/socket.io.min.js" crossorigin="anonymous"></script>
+    <script src="{{ url_for('static', filename='js/socket.io.min.js') }}"></script>
     <script src="{{ url_for('static', filename='js/recursopoly.js') }}"></script>
 </body>
 </html>
