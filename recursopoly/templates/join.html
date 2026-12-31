@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Join a game</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/recursopoly.css') }}">
+</head>
+<body data-base="{{ request.script_root }}" data-page="join" data-join-code="{{ join_code }}">
+    <main class="landing">
+        <div id="error" class="banner banner-error" hidden></div>
+        <section class="card">
+            <h2>Joining game {{ join_code }}</h2>
+            <p id="join-status" role="status">Connecting&hellip;</p>
+            <form id="name-form" autocomplete="off" hidden>
+                <label for="join-name">Your name</label>
+                <input id="join-name" maxlength="20" required value="{{ name }}">
+                <button type="submit" class="btn btn-primary">Join game</button>
+            </form>
+            <p><a class="btn" href="{{ url_for('left_page') }}">Cancel</a></p>
+        </section>
+    </main>
+    <script src="{{ url_for('static', filename='js/socket.io.min.js') }}"></script>
+    <script src="{{ url_for('static', filename='js/recursopoly.js') }}"></script>
+</body>
+</html>

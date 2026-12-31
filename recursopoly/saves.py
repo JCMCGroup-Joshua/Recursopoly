@@ -18,7 +18,7 @@ import logging
 import os
 import time
 
-from game_engine import Card, Game, JOIN_CODE_ALPHABET
+from game_engine import Card, Game
 from rulesets import RuleSet
 
 log = logging.getLogger("recursopoly.saves")
@@ -28,7 +28,7 @@ SAVE_VERSION = 1
 
 def _save_path(saves_dir, code):
     code = str(code or "").upper()
-    if not code or any(ch not in JOIN_CODE_ALPHABET for ch in code):
+    if not (code.isascii() and code.isalnum()):  # letters and digits only, so it stays in saves_dir
         raise ValueError(f"Not a join code: {code!r}")
     return os.path.join(saves_dir, code + ".json")
 
@@ -46,6 +46,8 @@ def ruleset_snapshot(ruleset):
         "board_paths": list(ruleset.board_paths),
         "card_paths": dict(ruleset.card_paths),
         "passcode": ruleset.passcode,
+        "host_approval": ruleset.host_approval,
+        "like": ruleset.like,
     }
 
 
@@ -61,6 +63,9 @@ def ruleset_from_snapshot(data):
         board_paths=list(data.get("board_paths", [])),
         card_paths=dict(data.get("card_paths", {})),
         passcode=data.get("passcode", ""),
+        # A save from before host approval existed asks for it, to be safe.
+        host_approval=data.get("host_approval", True),
+        like=data.get("like", ""),
     )
 
 

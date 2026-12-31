@@ -1,0 +1,12 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Game closed</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/recursopoly.css') }}">
+</head>
+<body data-page="left" data-message="{{ message }}">
+    <main class="landing"><section class="card"><h2>Game closed</h2><p>{{ message or "You can close this page." }}</p></section></main>
+</body>
+</html>

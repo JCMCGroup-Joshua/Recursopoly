@@ -662,6 +662,31 @@ class Game:
 
     # -- lobby -------------------------------------------------------------
 
+    def check_can_join(self, name, token=None):
+        """Raise GameError if ``name`` can't join or reclaim a seat now.
+        Returns ``(tidied name, the seat to reclaim or None)``."""
+        name = clean_name(name)
+        existing = self.get_player(name)
+        if existing is not None:
+            if existing.left:
+                raise GameError("left", f"{existing.name} has left this game.")
+            if self.holds_seat(existing, token) or not existing.connected:
+                return name, existing
+            raise GameError("duplicate_name", f"The name '{name}' is already taken in this game.")
+        if self.status == GameStatus.IN_PROGRESS:
+            raise GameError("started", "That game has already started.")
+        if self.status == GameStatus.ENDED:
+            raise GameError("ended", "That game has ended.")
+        if len(self.players) >= self._rule("max_players"):
+            raise GameError("full", "That game is full.")
+        return name, None
+
+    @staticmethod
+    def holds_seat(player, token):
+        """Is ``token`` the secret given out with this player's seat?"""
+        return bool(player and isinstance(token, str) and token
+                    and secrets.compare_digest(token.encode(), player.token.encode()))
+
     def add_player(self, name, token=None):
         """Join the game, or reclaim a seat.
 
@@ -669,23 +694,10 @@ class Game:
         if they supply its token, or if that seat is currently disconnected
         (same name + code rejoin).
         """
-        name = clean_name(name)
-        existing = self.get_player(name)
-
+        name, existing = self.check_can_join(name, token)
         if existing is not None:
-            if existing.left:
-                raise GameError("left", f"{existing.name} has left this game.")
-            if (token and secrets.compare_digest(token, existing.token)) or not existing.connected:
-                self._reconnect(existing)
-                return existing, True
-            raise GameError("duplicate_name", f"The name '{name}' is already taken in this game.")
-
-        if self.status == GameStatus.IN_PROGRESS:
-            raise GameError("started", "That game has already started.")
-        if self.status == GameStatus.ENDED:
-            raise GameError("ended", "That game has ended.")
-        if len(self.players) >= self._rule("max_players"):
-            raise GameError("full", "That game is full.")
+            self._reconnect(existing)
+            return existing, True
 
         order = len(self.players)
         player = Player(

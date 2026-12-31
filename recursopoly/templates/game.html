@@ -6,7 +6,7 @@
     <title>Recursopoly &middot; Game {{ join_code }}</title>
     <link rel="stylesheet" href="{{ url_for('static', filename='css/recursopoly.css') }}">
 </head>
-<body data-page="game" data-join-code="{{ join_code }}"
+<body data-base="{{ request.script_root }}" data-page="game" data-join-code="{{ join_code }}"
       data-spectator="{{ '1' if spectator else '' }}" data-watch-name="{{ watch_name }}">
     <header class="site-header site-header-compact">
         <h1 class="logo"><a href="{{ url_for('index') }}">Recursopoly</a></h1>
@@ -32,6 +32,10 @@
         </section>
 
         <aside class="sidebar">
+            <section id="waiting-list" class="card waiting-list" aria-live="polite" hidden>
+            <h2>Asking to join</h2>
+            <ul id="waiting-people"></ul>
+            </section>
             <section class="card turn-card">
                 <div id="turn-indicator" class="turn-indicator">Connecting&hellip;</div>
                 <div id="turn-timer" class="turn-timer" hidden></div>
@@ -168,7 +172,7 @@
         </form>
     </dialog>
 
-    <script src="https://cdn.socket.io/4.7.5/socket.io.min.js" crossorigin="anonymous"></script>
+    <script src="{{ url_for('static', filename='js/socket.io.min.js') }}"></script>
     <script src="{{ url_for('static', filename='js/recursopoly.js') }}"></script>
 </body>
 </html>

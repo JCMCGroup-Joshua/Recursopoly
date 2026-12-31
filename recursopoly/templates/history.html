@@ -6,7 +6,7 @@
     <title>Recursopoly &middot; {% if game %}Game {{ game.join_code }}{% else %}Game history{% endif %}</title>
     <link rel="stylesheet" href="{{ url_for('static', filename='css/recursopoly.css') }}">
 </head>
-<body data-page="history">
+<body data-base="{{ request.script_root }}" data-page="history">
     <header class="site-header">
         <h1 class="logo"><a href="{{ url_for('index') }}">Recursopoly</a></h1>
         <p class="tagline">{% if game %}Game {{ game.join_code }}{% else %}Game history{% endif %}</p>
@@ -15,6 +15,8 @@
 
     <main class="stats-page">
         {% if error %}<div class="banner banner-error">{{ error }}</div>{% endif %}
+
+        {% if cleared %}<div class="banner banner-ok">The game history and leaderboard have been cleared.{% if games %} Unfinished games are still listed.{% endif %}</div>{% endif %}
 
         {% if game %}
         <p><a href="{{ url_for('history_page') }}">&larr; All games</a></p>
@@ -92,6 +94,7 @@
                 </table>
             </div>
         </section>
+        {% include "_clear.html" %}
         {% endif %}
     </main>
 

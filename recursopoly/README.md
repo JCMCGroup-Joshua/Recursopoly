@@ -181,6 +181,11 @@ plain `.txt` files, and scores are appended to a `.csv` file.
 - **Game history** (`/history`). Every past game by join code, with its
   rule set, players and winner. `/history/<code>` shows the final
   standings and every logged event.
+- **Clearing both.** Under the list on either page, "Clear the history and
+  leaderboard" deletes every finished game from `scores.csv` for good. Both
+  pages are worked out from that file, so they always clear together.
+  Unfinished games keep their rows. It asks for the admin password or, when
+  hosted, needs a host with every rule set.
 - **Spectator mode.** Enter a join code on the home page and click
   **Watch** (or open `/watch/<code>`). Spectators see the board, players,
   trades and log live but have no controls, and the server refuses any
@@ -284,8 +289,7 @@ plain `.txt` files, and scores are appended to a `.csv` file.
 
 - Python 3.9 or newer
 - The packages in `requirements.txt` (Flask, Flask-SocketIO, simple-websocket)
-- A browser that can reach `cdn.socket.io` (the Socket.IO client is loaded
-  from there)
+- Any modern browser (the Socket.IO client is included in `static/js/`)
 
 ## Install
 
@@ -309,7 +313,7 @@ settings: everything about how the game plays comes from rule sets.
 | `join_code_length` | 6 | Length of generated join codes |
 | `disconnect_grace_seconds` | 5 | How long a player can be disconnected (for example, while a page reloads) before their turn is skipped |
 | `turn_timer_seconds` | 0 | Default seconds the active player may sit idle before their turn is ended for them (0 = no timer). The host can change it for a game in the lobby |
-| `admin_password` | (empty) | Password for saving rule sets and settings from the web page. Empty turns saving from the web off |
+| `admin_password` | (empty) | Password for saving rule sets and settings from the web page. Empty turns saving from the web off. Don't put a real one in a shared copy of the file: set the `RECURSOPOLY_ADMIN_PASSWORD` environment variable instead |
 | `save_games` | true | Save unfinished games so they survive a restart |
 | `saves_dir` | saves | Folder for saved games |
 | `saves_keep_days` | 14 | Delete saved games untouched for this many days at startup (0 = keep forever) |
@@ -506,6 +510,28 @@ python app.py
 
 Then open <http://localhost:5000> (or `http://<your-ip>:5000` from other
 devices on your network).
+
+## Run inside another website
+
+`hosted.py` lets a website show Recursopoly inside its own pages without
+giving away that it is there. It is off unless `RECURSOPOLY_LINK_KEY_FILE`
+is set; the other settings are listed at the top of that file.
+
+```bash
+gunicorn -c gunicorn.conf.py hosted_wsgi:app
+```
+
+- Every page, file and socket needs a pass from the website. Without one the
+  answer is a plain "Not Found".
+- The website checks the hosting passwords and says which rule sets each one
+  opens. Hosts need no admin password to save rule sets or settings.
+- Join codes are six numbers, and only work while someone is in the game.
+- A rule set with `"host_approval": true` (AMST and Recursopoly AMST) also
+  needs the host to let each player in. Hosts can change this in Settings.
+- A copy saved from a rule set remembers the original (`"like"`), and only
+  opens for the passwords that open the original.
+- Settings, rule sets, saves and scores live in `RECURSOPOLY_DATA`, away from
+  the code. Keep it to one worker, as running games are kept in memory.
 
 ## How to play
 

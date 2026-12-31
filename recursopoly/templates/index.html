@@ -6,7 +6,7 @@
     <title>Recursopoly</title>
     <link rel="stylesheet" href="{{ url_for('static', filename='css/recursopoly.css') }}">
 </head>
-<body data-page="index">
+<body data-base="{{ request.script_root }}" data-page="index">
     <header class="site-header">
         <h1 class="logo">Recursopoly</h1>
         <p class="tagline">Boards within boards. Roll, move and pass Go with your friends.</p>
@@ -40,12 +40,26 @@
             </form>
         </section>
 
+        {% if unfinished %}
+        <section class="card">
+            <h2>Unfinished games</h2>
+            <p>To carry on with one, join it below with its code and the name you had.
+                Other players can use the code again once you are in.</p>
+            <ul class="unfinished">
+                {% for g in unfinished %}
+                <li><strong>{{ g.code }}</strong> {{ g.ruleset }}, hosted by {{ g.host or "nobody" }}
+                    <span class="muted small">({{ g.players }})</span></li>
+                {% endfor %}
+            </ul>
+        </section>
+        {% endif %}
+
         <section class="card">
             <h2>Join with code</h2>
             <p>Got a join code? Enter it with your name to play. Use the same name to rejoin after a disconnect.</p>
             <form id="join-form" autocomplete="off">
                 <label for="join-code">Join code</label>
-                <input id="join-code" name="code" maxlength="12" required placeholder="e.g. K7QX2M"
+                <input id="join-code" name="code" maxlength="12" required placeholder="e.g. {{ '482913' if hosted else 'K7QX2M' }}"
                        class="code-input">
                 <label for="join-name">Your name</label>
                 <input id="join-name" name="name" maxlength="20" placeholder="e.g. Bob">
@@ -60,7 +74,7 @@
 
     <footer class="site-footer">Recursopoly</footer>
 
-    <script src="https://cdn.socket.io/4.7.5/socket.io.min.js" crossorigin="anonymous"></script>
+    <script src="{{ url_for('static', filename='js/socket.io.min.js') }}"></script>
     <script src="{{ url_for('static', filename='js/recursopoly.js') }}"></script>
 </body>
 </html>

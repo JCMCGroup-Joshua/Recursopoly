@@ -12,7 +12,8 @@
     var page = document.body.dataset.page;
     var pageCode = document.body.dataset.joinCode || null;
     var spectator = document.body.dataset.spectator === "1";  // watching, no seat
-    var socket = io();
+    var base = document.body.dataset.base || "";  // where the game is served from
+    var socket = io({ path: base + "/socket.io" });
 
     // ---- Seat credentials ----------------------------------------------
     // Stored per tab (sessionStorage) so several players can share one
@@ -70,7 +71,7 @@
         var box = $("error");
         box.textContent = message + " ";
         var link = el("a", null, "Back to the Recursopoly home page");
-        link.href = "/";
+        link.href = base + "/";
         box.appendChild(link);
         box.hidden = false;
     }
@@ -82,8 +83,8 @@
         // the first redirect so we don't abort our own navigation.
         if (navigating) return;
         navigating = true;
-        if (status === "lobby") window.location.href = "/lobby/" + code;
-        else window.location.href = "/game/" + code;
+        if (status === "lobby") window.location.href = base + "/lobby/" + code;
+        else window.location.href = base + "/game/" + code;
     }
 
     var DIE_FACES = ["", "\u2680", "\u2681", "\u2682", "\u2683", "\u2684", "\u2685"];
@@ -139,11 +140,82 @@
             var code = $("join-code").value.trim().toUpperCase();
             if (!code) { showError("Enter the join code of the game to watch."); return; }
             var name = $("join-name").value.trim();
-            window.location.href = "/watch/" + encodeURIComponent(code) +
+            window.location.href = base + "/watch/" + encodeURIComponent(code) +
                 (name ? "?name=" + encodeURIComponent(name) : "");
         });
 
         socket.on("error_message", function (err) { showError(err.message); });
+    }
+
+    // =====================================================================
+    // Joining from the website Recursopoly runs inside. The code and name
+    // were given there, so this only takes the seat, or waits for the host.
+    // =====================================================================
+
+    function initJoin() {
+        var name = $("join-name").value, ticket = null;
+
+        function join() {
+            var creds = loadCreds(pageCode);
+            $("name-form").hidden = true;
+            $("join-status").textContent = "Joining\u2026";
+            socket.emit("join_game", {
+                code: pageCode, name: name, ticket: ticket,
+                token: creds && creds.name.toLowerCase() === name.toLowerCase() ? creds.token : null
+            });
+        }
+        function askAgain(message) {
+            $("join-status").textContent = message;
+            $("name-form").hidden = false;
+        }
+
+        socket.on("connect", join);
+        socket.on("joined", function (info) {
+            saveCreds(info.join_code, info.name, info.token);
+            goTo(info.status, info.join_code);
+        });
+        socket.on("waiting", function () {
+            $("join-status").textContent = "Waiting for the host to let you in\u2026";
+        });
+        socket.on("let_in", function (answer) {
+            if (!answer.ticket) { askAgain("The host didn't let you in."); return; }
+            ticket = answer.ticket;
+            join();
+        });
+        socket.on("error_message", function (err) { askAgain(err.message); });
+        socket.on("disconnect", function () {
+            if (!navigating) $("join-status").textContent = "Connection lost. Trying to reconnect\u2026";
+        });
+        $("name-form").addEventListener("submit", function (ev) {
+            ev.preventDefault();
+            name = $("join-name").value.trim();
+            if (name) join();
+        });
+    }
+
+    // Only the host is ever sent anyone.
+    function initWaitingList() {
+        var box = $("waiting-list"), before = 0;
+        if (!box) return;
+        socket.on("waiting_list", function (people) {
+            box.hidden = !people.length;
+            if (people.length > before) Sound.play("auction");
+            before = people.length;
+            $("waiting-people").replaceChildren.apply($("waiting-people"), people.map(function (p) {
+                var li = el("li");
+                li.appendChild(el("span", "name", p.name));
+                [["Let in", true, "btn btn-small btn-primary"], ["No", false, "btn btn-small"]].forEach(function (b) {
+                    var button = el("button", b[2], b[0]);
+                    button.type = "button";
+                    button.setAttribute("aria-label", b[0] + ": " + p.name);
+                    button.addEventListener("click", function () {
+                        socket.emit("let_in", { id: p.id, yes: b[1] });
+                    });
+                    li.appendChild(button);
+                });
+                return li;
+            }));
+        });
     }
 
     // =====================================================================
@@ -242,7 +314,7 @@
             showError("Connection lost. Trying to reconnect\u2026");
         });
         $("leave-btn").textContent = "Stop watching";
-        $("leave-btn").addEventListener("click", function () { window.location.href = "/"; });
+        $("leave-btn").addEventListener("click", function () { window.location.href = base + "/"; });
         initChat();
     }
 
@@ -268,7 +340,7 @@
 
         socket.on("left", function () {
             clearCreds(pageCode);
-            window.location.href = "/";
+            window.location.href = base + "/";
         });
 
         socket.on("error_message", function (err) {
@@ -298,6 +370,7 @@
             });
         }
         initChat();
+        initWaitingList();
     }
 
     // ---- Rule forms (lobby editor and settings page) ------------------------
@@ -478,9 +551,10 @@
                 ev.preventDefault();
                 socket.emit("save_ruleset", {
                     id: $("save-id").value.trim(), name: $("save-name").value.trim(),
-                    description: $("save-description").value.trim(), password: $("save-password").value
+                    description: $("save-description").value.trim(),
+                    password: $("save-password") ? $("save-password").value : null
                 });
-                $("save-password").value = "";
+                if ($("save-password")) $("save-password").value = "";
             });
         }
         socket.on("ruleset_saved", function (info) {
@@ -1649,7 +1723,7 @@
 
         // Ask the server for the settings; it only answers with the right password.
         function unlock(pw, selectId, message) {
-            return postJSON("/settings/unlock", { password: pw }).then(function (res) {
+            return postJSON(base + "/settings/unlock", { password: pw }).then(function (res) {
                 if (!res.ok) {
                     showMessage(res.error, false);
                     return;
@@ -1682,6 +1756,8 @@
             unlock($("unlock-password").value);
         });
         $("lock-btn").addEventListener("click", lock);
+        // Hosts have already given a password, so there is nothing to unlock.
+        if (document.body.dataset.hosted) unlock(null);
 
         // ---- Rule sets
         var picker = $("ruleset-picker");
@@ -1703,6 +1779,7 @@
             $("rs-passcode").value = "";
             $("rs-remove-passcode").checked = false;
             $("rs-remove-passcode-row").hidden = !rs.locked;
+            if ($("rs-host-approval")) $("rs-host-approval").checked = rs.host_approval;
             readRuleForm = buildRuleForm($("ruleset-fields"), data.rule_fields, rs.values, []);
         }
 
@@ -1720,10 +1797,11 @@
         picker.addEventListener("change", showRuleset);
 
         function saveRuleset(id) {
-            postJSON("/settings/ruleset", {
+            postJSON(base + "/settings/ruleset", {
                 password: password, id: id, source: picker.value,
                 name: $("rs-name").value.trim(), description: $("rs-description").value.trim(),
                 values: readRuleForm(),
+                host_approval: $("rs-host-approval") ? $("rs-host-approval").checked : undefined,
                 passcode: $("rs-passcode").value, remove_passcode: $("rs-remove-passcode").checked
             }).then(function (res) {
                 if (res.ok) unlock(password, res.id, res.message);  // reload the saved data
@@ -1746,6 +1824,7 @@
 
         // ---- Server settings
         function showServer() {
+            $("server-card").hidden = !data.server_fields.length;
             var container = $("server-fields");
             container.replaceChildren();
             serverReaders = {};
@@ -1787,12 +1866,12 @@
             ev.preventDefault();
             var values = {};
             Object.keys(serverReaders).forEach(function (k) { values[k] = serverReaders[k](); });
-            var newPassword = $("new-password").value;
-            postJSON("/settings/server", { password: password, values: values, new_password: newPassword })
+            var newPassword = $("new-password") ? $("new-password").value : "";
+            postJSON(base + "/settings/server", { password: password, values: values, new_password: newPassword })
                 .then(function (res) {
                     showMessage(res.ok ? res.message : res.error, res.ok);
                     if (res.ok && newPassword) password = newPassword;  // stay unlocked
-                    if (res.ok) $("new-password").value = "";
+                    if (res.ok && newPassword) $("new-password").value = "";
                 }).catch(function () { showMessage("Could not reach the server.", false); });
         });
     }
@@ -1800,6 +1879,7 @@
     // ---- Boot ------------------------------------------------------------
 
     if (page === "index") initIndex();
+    else if (page === "join") initJoin();
     else if (page === "lobby") initLobby();
     else if (page === "game") initGame();
     else if (page === "settings") initSettings();

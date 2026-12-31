@@ -9,11 +9,12 @@ Run with:  python app.py
 """
 
 import logging
+import secrets
 import threading
 import time
 from datetime import datetime
 
-from flask import Flask, abort, jsonify, redirect, render_template, request, url_for
+from flask import Flask, abort, jsonify, redirect, render_template, request, session, url_for
 from flask_socketio import SocketIO, emit, join_room, leave_room
 
 from config import BASE_DIR, SERVER_FIELDS, load_config, save_config
@@ -24,6 +25,7 @@ from game_engine import (
     generate_join_code,
     normalise_join_code,
 )
+from hosted import Hosted, WaitingRoom, is_active, not_found
 from logger import ScoreLogger
 from rulesets import (
     FIELDS as RULE_FIELDS,
@@ -40,7 +42,10 @@ from saves import delete_save, load_games, save_game
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(name)s] %(message)s")
 log = logging.getLogger("recursopoly")
 
-CONFIG = load_config()
+# Set when Recursopoly runs inside another website (hosted.py), else None.
+HOSTED = Hosted.from_environment()
+
+CONFIG = load_config(HOSTED.prepare_data(BASE_DIR)) if HOSTED else load_config()
 
 app = Flask(__name__)
 app.config["SECRET_KEY"] = CONFIG.get("secret_key") or "recursopoly-dev"
@@ -49,6 +54,8 @@ app.config["SECRET_KEY"] = CONFIG.get("secret_key") or "recursopoly-dev"
 # with Flask-SocketIO < 5.6.1, which try to assign the now read-only
 # RequestContext.session on every event.
 socketio = SocketIO(app, async_mode="threading", manage_session=False)
+if HOSTED:
+    HOSTED.attach(app)
 
 score_logger = ScoreLogger(CONFIG.path("scores_file"))
 
@@ -63,6 +70,8 @@ seat_sids = {}
 spectator_sids = {}
 # Chat per game: join_code -> recent messages. In memory only, like games.
 chats = {}
+# People the host hasn't let in yet (rule sets with "host_approval").
+waiting_room = WaitingRoom()
 CHAT_HISTORY = 100
 CHAT_MAX_LENGTH = 200
 CHAT_MIN_INTERVAL = 0.5  # seconds between messages from one socket
@@ -102,17 +111,119 @@ for _rs in RULESETS.values():
 
 
 # ---------------------------------------------------------------------------
+# Running inside another website (see hosted.py)
+# ---------------------------------------------------------------------------
+
+
+def _host():
+    """The Host asking, when hosted; None for players, or when Recursopoly
+    runs on its own. Asks the website, so call it before taking state_lock."""
+    return HOSTED.host() if HOSTED else None
+
+
+def _may_use(host, ruleset):
+    """On its own, every rule set is open to everyone (passcodes aside)."""
+    return not HOSTED or (host is not None and host.may_use(ruleset))
+
+
+def _hosts_only():
+    """The Host, or a 404 for anyone else. None when not hosted."""
+    host = _host()
+    if HOSTED and host is None:
+        abort(404)
+    return host
+
+
+def _open_games_only(code):
+    """A 404 unless this browser may open this game's pages."""
+    if HOSTED and not HOSTED.may_open(code):
+        host = _host()
+        with state_lock:
+            game = games.get(code)
+            if host is None or (game is not None and not host.may_use(game.ruleset)):
+                abort(404)
+
+
+def _visible_rows(host):
+    """scores.csv, less the games played with rule sets this host can't see."""
+    rows = score_logger.read_rows()
+    if not HOSTED or host.everything:
+        return rows
+    seen = {g["join_code"] for g in stats.games(rows) if host.may_use(RULESETS.get(g["ruleset"]))}
+    return [r for r in rows if r.get("join_code") in seen]
+
+
+@app.context_processor
+def _page_extras():
+    return {"hosted": HOSTED is not None, "join_at": HOSTED.join_at if HOSTED else ""}
+
+
+if HOSTED:
+    @app.errorhandler(404)
+    def _missing(_err):
+        return not_found()
+
+    @app.route("/enter")
+    def enter():
+        """Where the website sends a browser, with a pass."""
+        data = HOSTED.open_pass(request.args.get("pass"))
+        if data is None:
+            abort(404)
+        HOSTED.admit(data)
+        if data["as"] == "host":
+            return redirect(url_for("index"))
+        return redirect(url_for("join_page", code=data["code"], name=data["name"]))
+
+    @app.route("/join/<code>")
+    def join_page(code):
+        """Takes a seat with the nickname already given on the website."""
+        if not HOSTED.may_open(code):
+            abort(404)
+        return render_template("join.html", join_code=code, name=(request.args.get("name") or "")[:20])
+
+    @app.route("/left")
+    def left_page():
+        """The website sees this address and takes the game off the screen."""
+        return render_template("left.html", message=(request.args.get("error") or "")[:200])
+
+    @app.route("/close")
+    def close_hosting():
+        session.pop("host", None)
+        return render_template("left.html", message="")  # no redirect: this browser may be shut out now
+
+    @app.route("/inside/game/<code>")
+    def inside_game(code):
+        """The website asks whether a code is for a game here."""
+        with state_lock:
+            game = games.get(code)
+            return jsonify({"open": game is not None and is_active(game)})
+
+
+# ---------------------------------------------------------------------------
 # HTTP routes
 # ---------------------------------------------------------------------------
 
 
 @app.route("/")
 def index():
+    host = _host()
+    if HOSTED and host is None:
+        return redirect(url_for("left_page", error=request.args.get("error")))
+    with state_lock:
+        rulesets = [rs for rs in RULESETS.values() if _may_use(host, rs)]
+        unfinished = [{"code": g.join_code, "ruleset": g.ruleset.name, "host": g.host_name or "",
+                       "players": ", ".join(p.name for p in g.players if not p.left)}
+                      for g in games.values()
+                      if g.status != GameStatus.ENDED and host.may_use(g.ruleset)] if HOSTED else []
+    chosen = default_ruleset_id()
+    if HOSTED and chosen not in [rs.id for rs in rulesets]:
+        chosen = rulesets[0].id if rulesets else ""
     return render_template(
         "index.html",
         error=request.args.get("error"),
-        rulesets=list(RULESETS.values()),
-        default_ruleset=default_ruleset_id(),
+        rulesets=rulesets,
+        default_ruleset=chosen,
+        unfinished=unfinished,
     )
 
 
@@ -133,7 +244,8 @@ def _ruleset_names():
 @app.route("/leaderboard")
 def leaderboard_page():
     """All-time stats, read from scores.csv."""
-    rows = score_logger.read_rows()
+    host = _hosts_only()
+    rows = _visible_rows(host)
     table = stats.leaderboard(rows)
     # (label, entry, key, prefix, unit)
     highlights = [
@@ -145,22 +257,50 @@ def leaderboard_page():
         ("Most games played", stats.top_by(table, "games"), "games", "", "games"),
     ]
     return render_template("leaderboard.html", table=table, highlights=highlights,
-                           game_count=len(stats.games(rows)))
+                           game_count=len(stats.games(rows)), can_clear=_can_clear(host))
 
 
 @app.route("/history")
 def history_page():
     """Past games from scores.csv; ?code=XXXX jumps straight to one."""
+    host = _hosts_only()
     code = normalise_join_code(request.args.get("code"))
     if code:
         return redirect(url_for("history_game", code=code))
-    return render_template("history.html", games=stats.games(score_logger.read_rows()), game=None,
-                           ruleset_names=_ruleset_names(), error=request.args.get("error"))
+    return render_template("history.html", games=stats.games(_visible_rows(host)), game=None,
+                           ruleset_names=_ruleset_names(), error=request.args.get("error"),
+                           cleared="cleared" in request.args, can_clear=_can_clear(host))
+
+
+def _can_clear(host):
+    """The history covers every rule set, so when hosted clearing it takes a
+    host with all of them. On its own, Recursopoly asks for the admin password."""
+    return host.everything if HOSTED else _saving_enabled()
+
+
+@app.route("/history/clear", methods=["POST"])
+def clear_history():
+    """Delete the game history for good, and with it the leaderboard, which is
+    worked out from it. Unfinished games keep their rows."""
+    host = _hosts_only()
+    if HOSTED and not _can_clear(host):
+        abort(404)
+    error = None if HOSTED else _password_error(request.form.get("password"))
+    if error:
+        return redirect(url_for("history_page", error=error[0]))
+    with state_lock:
+        unfinished = {code for code, g in games.items() if g.status != GameStatus.ENDED}
+        try:
+            score_logger.clear(keep=unfinished)
+        except OSError:
+            log.exception("Recursopoly could not clear %s", score_logger.path)
+            return redirect(url_for("history_page", error="The history could not be cleared. Nothing was deleted."))
+    return redirect(url_for("history_page", cleared=1))
 
 
 @app.route("/history/<code>")
 def history_game(code):
-    detail = stats.game_detail(score_logger.read_rows(), code)
+    detail = stats.game_detail(_visible_rows(_hosts_only()), code)
     if detail is None:
         return redirect(url_for("history_page", error=f"No game {normalise_join_code(code)} in the history."))
     return render_template("history.html", game=detail, games=None, ruleset_names=_ruleset_names(),
@@ -171,22 +311,39 @@ def history_game(code):
 def settings_page():
     """The settings page. It is locked: the page itself holds no settings,
     they are only sent by /settings/unlock once the admin password is
-    accepted."""
-    return render_template("settings.html", saving_enabled=bool(CONFIG.admin_password))
+    accepted. When hosted, being a host is enough and there is no password."""
+    _hosts_only()
+    return render_template("settings.html", saving_enabled=_saving_enabled())
 
 
-def _settings_data():
+def _saving_enabled():
+    return HOSTED is not None or bool(CONFIG.admin_password)
+
+
+# When hosted, the website decides these and the codes are always six numbers.
+_NOT_WHEN_HOSTED = {"host", "port", "debug", "join_code_length"}
+
+
+def _server_fields(host):
+    if not HOSTED:
+        return SERVER_FIELDS
+    # The server settings are for every game, so they need a host with every rule set.
+    return [f for f in SERVER_FIELDS if f["key"] not in _NOT_WHEN_HOSTED] if host.everything else []
+
+
+def _settings_data(host):
     """Everything the settings page edits: rule sets and server settings."""
     rulesets = [{
         "id": rs.id, "name": rs.name, "description": rs.description,
-        "values": rs.values, "locked": rs.locked, "board_count": len(rs.boards),
+        "values": rs.values, "locked": rs.locked, "host_approval": rs.host_approval,
+        "board_count": len(rs.boards),
         "boards": [b.get("name", path) for b, path in zip(rs.boards, rs.board_paths)],
-    } for rs in RULESETS.values()]
+    } for rs in RULESETS.values() if _may_use(host, rs)]
     return {
         "rule_fields": RULE_FIELDS,
         "rulesets": rulesets,
-        "server_fields": SERVER_FIELDS,
-        "server_values": {f["key"]: CONFIG.get(f["key"]) for f in SERVER_FIELDS},
+        "server_fields": _server_fields(host),
+        "server_values": {f["key"]: CONFIG.get(f["key"]) for f in _server_fields(host)},
     }
 
 
@@ -233,20 +390,27 @@ def _passcode_error(ruleset, given):
                         f"Wrong passcode for the {ruleset.name} rule set.")
 
 
-def _password_problem(given):
-    """Like _password_error, as a JSON error response for HTTP routes."""
+NOT_A_HOST = "Your hosting session has ended. Close this and open it again."
+
+
+def _settings_access(given):
+    """(host, None) if settings may be changed, else (None, error response).
+    When hosted that takes a host; otherwise ``given``, the admin password."""
+    if HOSTED:
+        host = _host()
+        return host, (None if host else _json_error(NOT_A_HOST, 403))
     error = _password_error(given)
-    return _json_error(*error) if error else None
+    return None, (_json_error(*error) if error else None)
 
 
 @app.route("/settings/unlock", methods=["POST"])
 def unlock_settings():
     """{"password"}: returns the settings once the admin password is right."""
-    problem = _password_problem((request.get_json(silent=True) or {}).get("password"))
+    host, problem = _settings_access((request.get_json(silent=True) or {}).get("password"))
     if problem:
         return problem
     with state_lock:
-        return jsonify({"ok": True, **_settings_data()})
+        return jsonify({"ok": True, **_settings_data(host)})
 
 
 def _json_error(message, status=400):
@@ -256,16 +420,16 @@ def _json_error(message, status=400):
 @app.route("/settings/ruleset", methods=["POST"])
 def save_ruleset_route():
     """{"password", "id", "name", "description", "source", "values",
-    "passcode", "remove_passcode"}: save a rule set (a new id, or overwrite
-    an existing one). The passcode is kept from ``source`` unless a new one
-    is given or it is removed."""
+    "passcode", "remove_passcode", "host_approval"}: save a rule set (a new
+    id, or overwrite an existing one). The passcode is kept from ``source``
+    unless a new one is given or it is removed."""
     data = request.get_json(silent=True) or {}
-    problem = _password_problem(data.get("password"))
+    host, problem = _settings_access(data.get("password"))
     if problem:
         return problem
     with state_lock:
         source = RULESETS.get(data.get("source") or data.get("id"))
-        if source is None:
+        if source is None or not _may_use(host, source):
             return _json_error("Unknown rule set to copy the boards and cards from.")
         try:
             values = {**source.values, **coerce_values(data.get("values"))}
@@ -274,8 +438,9 @@ def save_ruleset_route():
                 passcode = ""
             elif str(data.get("passcode") or "").strip():
                 passcode = check_passcode_text(data.get("passcode"))
+            approval = data.get("host_approval", source.host_approval) is True
             rid = _save_ruleset_file(data.get("id"), data.get("name"), data.get("description"),
-                                     source, values, passcode)
+                                     source, values, passcode, approval)
         except (ValueError, OSError) as err:
             return _json_error(str(err))
     return jsonify({"ok": True, "id": rid, "message": f"Saved rule set '{RULESETS[rid].name}'."})
@@ -286,10 +451,10 @@ def save_server_settings():
     """{"password", "values": {...}, "new_password"}: save server settings
     to config.txt and apply them (host, port and debug need a restart)."""
     data = request.get_json(silent=True) or {}
-    problem = _password_problem(data.get("password"))
+    host, problem = _settings_access(data.get("password"))
     if problem:
         return problem
-    allowed = {f["key"]: f for f in SERVER_FIELDS}
+    allowed = {f["key"]: f for f in _server_fields(host)}
     changes = dict(data.get("values") or {})
     unknown = sorted(set(changes) - set(allowed))
     if unknown:
@@ -297,13 +462,13 @@ def save_server_settings():
     if "default_ruleset" in changes and changes["default_ruleset"] not in RULESETS:
         return _json_error("Unknown default rule set.")
     new_password = (data.get("new_password") or "").strip()
-    if new_password:
+    if new_password and not HOSTED:
         changes["admin_password"] = new_password
     with state_lock:
         before = CONFIG.as_dict()
         try:
             typed = CONFIG.update(changes)
-            save_config(typed)
+            save_config(typed, CONFIG.file)
         except (ValueError, OSError) as err:
             CONFIG.update({k: before[k] for k in changes})
             return _json_error(str(err))
@@ -318,16 +483,19 @@ def save_server_settings():
 @app.route("/lobby/<code>")
 def lobby(code):
     code = normalise_join_code(code)
+    _open_games_only(code)
     with state_lock:
         if code not in games:
             return redirect(url_for("index", error=f"No Recursopoly game with code {code}."))
     return render_template("lobby.html", join_code=code, rule_fields=RULE_FIELDS,
-                           max_turn_timer=MAX_TURN_TIMER, saving_enabled=bool(CONFIG.admin_password))
+                           max_turn_timer=MAX_TURN_TIMER, saving_enabled=_saving_enabled(),
+                           can_save=not HOSTED or bool(session.get("host")))
 
 
 @app.route("/game/<code>")
 def game_page(code):
     code = normalise_join_code(code)
+    _open_games_only(code)
     with state_lock:
         if code not in games:
             return redirect(url_for("index", error=f"No Recursopoly game with code {code}."))
@@ -338,9 +506,12 @@ def game_page(code):
 def watch_page(code):
     """Spectator view: the game page with no seat and no controls."""
     code = normalise_join_code(code)
+    host = _hosts_only()
     with state_lock:
         if code not in games:
             return redirect(url_for("index", error=f"No Recursopoly game with code {code}."))
+        if not _may_use(host, games[code].ruleset):
+            abort(404)
     return render_template("game.html", join_code=code, spectator=True,
                            watch_name=(request.args.get("name") or "").strip()[:20])
 
@@ -348,9 +519,10 @@ def watch_page(code):
 @app.route("/api/game/<code>")
 def game_state_api(code):
     """Read-only JSON snapshot of a game (handy for debugging)."""
+    host = _hosts_only()
     with state_lock:
         game = games.get(normalise_join_code(code))
-        if game is None:
+        if game is None or not _may_use(host, game.ruleset):
             abort(404)
         return jsonify(game.to_dict())
 
@@ -419,6 +591,42 @@ def seat_socket(game, player, rejoined):
         "status": game.status,
     })
     emit("chat_history", chats.get(game.join_code, []))
+    if game.is_host(player.name):
+        show_waiting(game)
+
+
+def show_waiting(game):
+    """Tell the host's page who is asking to come in."""
+    sid = seat_sids.get((game.join_code, game.host_name))
+    if sid:
+        socketio.emit("waiting_list", waiting_room.names(game.join_code), to=sid)
+
+
+def needs_letting_in(game, data, host):
+    """Must the host say yes first? Not to someone holding this seat's
+    token, someone just let in, or a host with this rule set."""
+    if not HOSTED or not game.ruleset.host_approval or _may_use(host, game.ruleset):
+        return False
+    name = " ".join(str(data.get("name") or "").split())
+    return not (game.holds_seat(game.get_player(name), data.get("token"))
+                or waiting_room.use_ticket(data.get("ticket"), game.join_code, name))
+
+
+def refuse_entry(game, code, host):
+    """Sends "bad code" and returns True if this browser may not join."""
+    if game is not None and (not HOSTED or HOSTED.may_open(code) or _may_use(host, game.ruleset)):
+        return False
+    send_error(f"No Recursopoly game found with code '{code}'.", "bad_code")
+    return True
+
+
+def new_join_code():
+    if HOSTED:  # the same kind of code as the website's own games
+        while True:
+            code = str(secrets.randbelow(900000) + 100000)
+            if code not in games:
+                return code
+    return generate_join_code(CONFIG.join_code_length, existing=games.keys())
 
 
 def schedule_disconnect_check(code, name, delay):
@@ -464,6 +672,7 @@ def cleanup_if_abandoned(game):
             games.pop(game.join_code, None)
             chats.pop(game.join_code, None)
             persist(game)  # deletes its save
+            waiting_room.close(game.join_code)
             for key in [k for k in seat_sids if k[0] == game.join_code]:
                 del seat_sids[key]
             log.info("Recursopoly game %s removed", game.join_code)
@@ -480,13 +689,16 @@ def on_create_game(data):
     needed for a locked rule set}"""
     data = data or {}
     ruleset = RULESETS.get(data.get("ruleset") or default_ruleset_id())
-    if ruleset is None:
+    host = _host()
+    if HOSTED and host is None:
+        return send_error(NOT_A_HOST, "not_host")
+    if ruleset is None or not _may_use(host, ruleset):
         return send_error("Unknown rule set.", "bad_ruleset")
     error = _passcode_error(ruleset, data.get("passcode"))
     if error:
         return send_error(error[0], "bad_passcode")
     with state_lock:
-        code = generate_join_code(CONFIG.join_code_length, existing=games.keys())
+        code = new_join_code()
         game = Game(code, ruleset)
         game.turn_timer = CONFIG.turn_timer_seconds
         try:
@@ -503,11 +715,17 @@ def on_create_game(data):
 def on_join_game(data):
     data = data or {}
     code = normalise_join_code(data.get("code"))
+    host = _host()
     with state_lock:
         game = games.get(code)
-        if game is None:
-            return send_error(f"No Recursopoly game found with code '{code}'.", "bad_code")
+        if refuse_entry(game, code, host):
+            return None
         try:
+            name, _ = game.check_can_join(data.get("name"), data.get("token"))
+            if needs_letting_in(game, data, host):
+                waiting_room.ask(code, request.sid, name)
+                show_waiting(game)
+                return emit("waiting", {"name": name})
             player, rejoined = game.add_player(data.get("name"), token=data.get("token"))
         except GameError as err:
             return send_error(str(err), err.code)
@@ -525,11 +743,12 @@ def on_rejoin(data):
     data = data or {}
     code = normalise_join_code(data.get("code"))
     name = data.get("name") or ""
+    host = _host()
     with state_lock:
         game = games.get(code)
-        if game is None:
-            return send_error(f"No Recursopoly game found with code '{code}'.", "bad_code")
-        if game.get_player(name) is None:
+        if refuse_entry(game, code, host):
+            return None
+        if game.get_player(name) is None or needs_letting_in(game, data, host):
             return send_error("You are not a player in this game. Join from the home page.", "unknown_player")
         try:
             player, _ = game.add_player(name, token=data.get("token"))
@@ -538,6 +757,21 @@ def on_rejoin(data):
         seat_socket(game, player, rejoined=True)
         game.skip_turn_if_disconnected(grace=CONFIG.disconnect_grace_seconds)
         broadcast_state(game)
+
+
+@socketio.on("let_in")
+def on_let_in(data):
+    """{"id", "yes": true/false}: the host answers someone asking to join."""
+    data = data or {}
+    with state_lock:
+        game, name = current_session()
+        if game is None or not game.is_host(name):
+            return send_error("Only the host can let people in.", "not_host")
+        answered = waiting_room.answer(game.join_code, data.get("id"), data.get("yes") is True)
+        if answered:
+            sid, ticket = answered
+            socketio.emit("let_in", {"ticket": ticket}, to=sid)
+        show_waiting(game)
 
 
 @socketio.on("start_game")
@@ -699,15 +933,20 @@ def on_update_rules(data):
         broadcast_state(game)
 
 
-def _save_ruleset_file(rid, name, description, source, values, passcode):
+def _save_ruleset_file(rid, name, description, source, values, passcode, host_approval):
     """Write rulesets/<rid>.json (boards and cards from ``source``) and
     reload the rule sets. Returns the saved id."""
     rid = (rid or "").strip().lower()
     name = (name or "").strip() or rid
+    existing = RULESETS.get(rid)
+    if HOSTED and existing is not None and existing.family != source.family:
+        # Otherwise a hidden rule set could be saved over one that isn't.
+        raise ValueError("That id is taken. Choose another.")
+    like = existing.like if existing is not None else source.family
     base = None if rid == "classic" else RULESETS["classic"].values
     validate_values(values, len(source.board_paths), f"Rule set '{rid}'")
     data = ruleset_file_data(name, (description or "").strip(), source.board_paths,
-                             source.card_paths, values, base, passcode)
+                             source.card_paths, values, base, passcode, host_approval, like)
     save_ruleset(CONFIG.path("rulesets_dir"), rid, data)
     try:
         reload_rulesets()
@@ -722,20 +961,26 @@ def on_save_ruleset(data):
     """The host saves this game's current rules as a rule set file, so they
     can be picked for future games. Needs the admin password. A locked
     rule set's passcode is copied: games can't change it.
-    {"id", "name", "description", "password"}"""
+    {"id", "name", "description", "password"}. When hosted, being a host
+    takes the place of the password."""
     data = data or {}
+    host = _host()
     with state_lock:
         game, name = current_session()
         if game is None:
             return send_error("You are not in a game.", "no_session")
         if not game.is_host(name):
             return send_error("Only the host can save the rules.", "not_host")
-        error = _password_error(data.get("password"))
+        if HOSTED:
+            error = None if _may_use(host, game.ruleset) else (NOT_A_HOST,)
+        else:
+            error = _password_error(data.get("password"))
         if error:
             return send_error(error[0], "bad_password")
         try:
             rid = _save_ruleset_file(data.get("id"), data.get("name"), data.get("description"),
-                                     game.ruleset, dict(game.rules), game.ruleset.passcode)
+                                     game.ruleset, dict(game.rules), game.ruleset.passcode,
+                                     game.ruleset.host_approval)
         except (ValueError, OSError) as err:
             return send_error(str(err), "save_failed")
         emit("ruleset_saved", {"id": rid, "name": RULESETS[rid].name})
@@ -778,9 +1023,10 @@ def on_spectate(data):
     data = data or {}
     code = normalise_join_code(data.get("code"))
     name = " ".join((data.get("name") or "").split())[:20] or "Spectator"
+    host = _host()
     with state_lock:
         game = games.get(code)
-        if game is None:
+        if game is None or not _may_use(host, game.ruleset):
             return send_error(f"No Recursopoly game found with code '{code}'.", "bad_code")
         spectator_sids[request.sid] = (code, name)
         join_room(code)
@@ -819,6 +1065,9 @@ def on_chat(data):
 def on_disconnect(*_args):
     with state_lock:
         last_chat_at.pop(request.sid, None)
+        asked = waiting_room.forget(request.sid)
+        if asked in games:
+            show_waiting(games[asked])
         watching = spectator_sids.pop(request.sid, None)
         if watching and watching[0] in games:
             broadcast_state(games[watching[0]])

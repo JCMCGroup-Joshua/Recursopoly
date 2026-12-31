@@ -1,6 +1,7 @@
 {
   "name": "Recursopoly AMST",
   "description": "AMST rules on three nested boards: the AMST board outside, The VIP Ring inside it and The Inner Sanctum at the centre, each with its own pooled club. Stations take you between boards.",
+  "host_approval": true,
   "boards": [
     "boards/amst_board.json",
     "boards/amst_middle.json",

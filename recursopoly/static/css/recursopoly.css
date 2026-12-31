@@ -902,3 +902,16 @@ details.ruleset-card > summary::after { content: " \25BE"; color: var(--muted); 
         animation: none;
     }
 }
+
+/* ---- People asking to join (rule sets where the host lets each one in) -- */
+
+.waiting-list { border: 2px solid var(--ink); }
+.waiting-list ul, .unfinished { list-style: none; margin: 0; padding: 0; }
+.waiting-list li { display: flex; gap: 8px; align-items: center; padding: 6px 0; }
+.waiting-list .name { flex: 1; overflow-wrap: anywhere; font-weight: 600; }
+.waiting-list .btn { min-height: 44px; min-width: 64px; }
+.unfinished li { padding: 6px 0; overflow-wrap: anywhere; }
+
+/* Clearing the history, on the leaderboard and history pages. */
+.clear-card { margin-top: 16px; }
+.clear-card form { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
