@@ -244,7 +244,8 @@ def _ruleset_names():
 @app.route("/leaderboard")
 def leaderboard_page():
     """All-time stats, read from scores.csv."""
-    rows = _visible_rows(_hosts_only())
+    host = _hosts_only()
+    rows = _visible_rows(host)
     table = stats.leaderboard(rows)
     # (label, entry, key, prefix, unit)
     highlights = [
@@ -256,7 +257,7 @@ def leaderboard_page():
         ("Most games played", stats.top_by(table, "games"), "games", "", "games"),
     ]
     return render_template("leaderboard.html", table=table, highlights=highlights,
-                           game_count=len(stats.games(rows)))
+                           game_count=len(stats.games(rows)), can_clear=_can_clear(host))
 
 
 @app.route("/history")
@@ -267,7 +268,34 @@ def history_page():
     if code:
         return redirect(url_for("history_game", code=code))
     return render_template("history.html", games=stats.games(_visible_rows(host)), game=None,
-                           ruleset_names=_ruleset_names(), error=request.args.get("error"))
+                           ruleset_names=_ruleset_names(), error=request.args.get("error"),
+                           cleared="cleared" in request.args, can_clear=_can_clear(host))
+
+
+def _can_clear(host):
+    """The history covers every rule set, so when hosted clearing it takes a
+    host with all of them. On its own, Recursopoly asks for the admin password."""
+    return host.everything if HOSTED else _saving_enabled()
+
+
+@app.route("/history/clear", methods=["POST"])
+def clear_history():
+    """Delete the game history for good, and with it the leaderboard, which is
+    worked out from it. Unfinished games keep their rows."""
+    host = _hosts_only()
+    if HOSTED and not _can_clear(host):
+        abort(404)
+    error = None if HOSTED else _password_error(request.form.get("password"))
+    if error:
+        return redirect(url_for("history_page", error=error[0]))
+    with state_lock:
+        unfinished = {code for code, g in games.items() if g.status != GameStatus.ENDED}
+        try:
+            score_logger.clear(keep=unfinished)
+        except OSError:
+            log.exception("Recursopoly could not clear %s", score_logger.path)
+            return redirect(url_for("history_page", error="The history could not be cleared. Nothing was deleted."))
+    return redirect(url_for("history_page", cleared=1))
 
 
 @app.route("/history/<code>")

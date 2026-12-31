@@ -2,7 +2,9 @@
 
 import os
 import sys
+import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -49,6 +51,29 @@ class LockedRuleSetTests(unittest.TestCase):
         self.addCleanup(client.disconnect)
         client.emit("create_game", {"name": "Bob", "ruleset": "classic"})
         self.assertNotIn("error_message", [e["name"] for e in client.get_received()])
+
+
+class ClearHistoryTests(unittest.TestCase):
+    def test_needs_the_admin_password(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        web.password_failures.clear()
+        self.addCleanup(web.password_failures.clear)
+        scores = web.ScoreLogger(os.path.join(folder.name, "scores.csv"))
+        scores.log_row("OLD123", "game_started", "Zed")
+        client = web.app.test_client()
+        with mock.patch.object(web, "score_logger", scores):
+            for admin in ("", "right one"):  # turned off, then turned on
+                with mock.patch.dict(web.CONFIG._values, admin_password=admin):
+                    self.assertEqual(b"Yes, clear" in client.get("/history").data, bool(admin))
+                    for given in ({}, {"password": ""}, {"password": "wrong"}):
+                        self.assertIn("error=", client.post("/history/clear", data=given).location)
+                        self.assertEqual(len(scores.read_rows()), 1)
+                    if admin:
+                        self.assertIn("cleared", client.post("/history/clear", data={"password": admin}).location)
+            self.assertEqual(scores.read_rows(), [])
+            scores.log_row("NEW123", "game_started", "Yan")
+            self.assertEqual([r["player_name"] for r in scores.read_rows()], ["Yan"])
 
 
 if __name__ == "__main__":

@@ -1,0 +1,12 @@
+{% if can_clear %}
+<details class="card ruleset-card clear-card">
+    <summary><h2>Clear the history and leaderboard</h2></summary>
+    <p>This deletes every finished game from the history, and the leaderboard starts again from nothing.
+        It can't be undone. Unfinished games are kept.</p>
+    <form action="{{ url_for('clear_history') }}" method="post">
+        {% if not hosted %}<label for="clear-password">Admin password</label>
+        <input id="clear-password" name="password" type="password" autocomplete="off" required>{% endif %}
+        <button type="submit" class="btn btn-danger">Yes, clear them for good</button>
+    </form>
+</details>
+{% endif %}

@@ -182,6 +182,34 @@ class HostedTests(unittest.TestCase):
         self.assertEqual(self.host("some").get("/history/" + code).status_code, 302)
         self.assertNotIn(b"Zed", self.host("some").get("/leaderboard").data)
 
+    def test_clearing_the_history_keeps_games_being_played(self):
+        def play(name):
+            sock, events = self.create()
+            web.games[events["joined"]["join_code"]].add_player(name)
+            sock.emit("start_game")
+            return sock
+        play("Quinn").emit("end_game")
+        playing = play("Rosa")
+        everything, some = self.host(), self.host("some")
+        code = web.stats.games(web.score_logger.read_rows())[0]["join_code"]
+        self.assertNotIn(b"Yes, clear", some.get("/history").data)
+        for wrong in (some, self.player(code), self.browser()):
+            self.assertEqual(wrong.post("/history/clear").status_code, 404)
+        self.assertEqual(everything.get("/history/clear").status_code, 302)  # only looks for a game called CLEAR
+        for page in ("/history", "/leaderboard"):
+            html = everything.get(page).data
+            self.assertTrue(b"Yes, clear" in html and b"Quinn" in html)
+        self.assertEqual(everything.post("/history/clear").location, "/table/history?cleared=1")
+        self.assertIn(b"have been cleared", everything.get("/history?cleared=1").data)
+        for page in ("/history", "/leaderboard"):
+            html = everything.get(page).data
+            self.assertTrue(b"Quinn" not in html and b"Rosa" in html)
+        playing.emit("end_game")
+        self.assertIn(b"Alice", everything.get("/leaderboard").data)
+        everything.post("/history/clear")
+        for page in ("/history", "/leaderboard"):
+            self.assertIn(b"No games have been played yet", everything.get(page).data)
+
     def test_a_changed_password_shuts_the_host_out(self):
         client = self.host()
         self.assertEqual(client.get("/settings").status_code, 200)

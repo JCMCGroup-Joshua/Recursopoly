@@ -181,6 +181,11 @@ plain `.txt` files, and scores are appended to a `.csv` file.
 - **Game history** (`/history`). Every past game by join code, with its
   rule set, players and winner. `/history/<code>` shows the final
   standings and every logged event.
+- **Clearing both.** Under the list on either page, "Clear the history and
+  leaderboard" deletes every finished game from `scores.csv` for good. Both
+  pages are worked out from that file, so they always clear together.
+  Unfinished games keep their rows. It asks for the admin password or, when
+  hosted, needs a host with every rule set.
 - **Spectator mode.** Enter a join code on the home page and click
   **Watch** (or open `/watch/<code>`). Spectators see the board, players,
   trades and log live but have no controls, and the server refuses any

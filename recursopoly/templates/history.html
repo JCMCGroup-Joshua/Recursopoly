@@ -16,6 +16,8 @@
     <main class="stats-page">
         {% if error %}<div class="banner banner-error">{{ error }}</div>{% endif %}
 
+        {% if cleared %}<div class="banner banner-ok">The game history and leaderboard have been cleared.{% if games %} Unfinished games are still listed.{% endif %}</div>{% endif %}
+
         {% if game %}
         <p><a href="{{ url_for('history_page') }}">&larr; All games</a></p>
         <section class="card">
@@ -92,6 +94,7 @@
                 </table>
             </div>
         </section>
+        {% include "_clear.html" %}
         {% endif %}
     </main>
 
